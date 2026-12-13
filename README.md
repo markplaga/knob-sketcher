@@ -9,4 +9,8 @@ Open `index.html` in a browser.
 - Imported grayscale or black-and-white images are drawn as one continuous line without AI:
   contrast-stretched, stippled with error-diffusion dithering, then joined with a nearest-neighbour tour improved by 2-opt.
 
+## Phone remote
+
+On claude.ai the page can be driven from a phone: open the artifact on the TV (or cast it), then open the same link with `#remote` on a phone signed in to the same account. Draw mode shows just the two dials; a Scenes button switches to previous/next, play/pause, speed and shake. The remote uses claude.ai's live room connection, so it does not work when `index.html` is opened on its own.
+
 Keyboard: Space play/pause, `[` `]` scene, `+` `-` speed, `S` shake, `O` import image.
