@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D knob sketcher</title>
+<meta name="claude:search" content="A three-dimensional red drawing toy with two white knobs and a silver screen, in the style of a classic two-knob line-drawing toy. Drag to spin and move it, turn the knobs to draw, or pick one of twenty built-in scenes and watch the knobs turn as it draws itself at the chosen speed. Import a grayscale or black-and-white picture and it plans one continuous line to draw it. Shake it to erase.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600&family=Pacifico&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg1:light-dark(#f4efe7,#2d2a27);--bg2:light-dark(#c9bfb0,#0e0d0c);--ink:light-dark(#4a423a,#d9d0c3)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+html,body{margin:0;height:100%;overflow:hidden}
+body{background:radial-gradient(ellipse 120% 90% at 50% 40%,var(--bg1),var(--bg2));color:var(--ink);font:16px/1.5 Fredoka,system-ui,sans-serif}
+canvas{display:block;width:100vw;height:100vh;height:100dvh;touch-action:none;outline:none}
+#msg{position:fixed;inset:0;display:grid;place-items:center;pointer-events:none;opacity:.7;transition:opacity .4s}
+#file{display:none}
+#drop{position:fixed;inset:16px;border:3px dashed currentColor;border-radius:24px;opacity:0;pointer-events:none;transition:opacity .2s}
+#drop.on{opacity:.5}
+</style>
+</head>
+<body>
+<div id="msg">Setting up the sketcher…</div>
+<div id="drop"></div>
+<input id="file" type="file" accept="image/*">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+const TAU = Math.PI * 2, UW = 155, UH = 100;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const rngf = s => () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+
+/* ---------------- screen (aluminium powder) ---------------- */
+const SW = 1836, SH = 1200, MG = 34;
+const S = Math.min((SW - 2 * MG) / UW, (SH - 2 * MG) / UH), OX = (SW - UW * S) / 2, OY = (SH - UH * S) / 2;
+const scr = document.createElement('canvas'); scr.width = SW; scr.height = SH;
+const sx = scr.getContext('2d');
+const bg = document.createElement('canvas'); bg.width = SW; bg.height = SH;
+{
+  const g = bg.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, SW, SH);
+  gr.addColorStop(0, '#d6d8d2'); gr.addColorStop(1, '#babdb6');
+  g.fillStyle = gr; g.fillRect(0, 0, SW, SH);
+  const id = g.getImageData(0, 0, SW, SH), d = id.data;
+  for (let i = 0; i < d.length; i += 4) { const n = (Math.random() - .5) * 12; d[i] += n; d[i + 1] += n; d[i + 2] += n; }
+  g.putImageData(id, 0, 0);
+  const v = g.createRadialGradient(SW / 2, SH / 2, SH * .42, SW / 2, SH / 2, SW * .62);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.18)');
+  g.fillStyle = v; g.fillRect(0, 0, SW, SH);
+}
+sx.drawImage(bg, 0, 0);
+sx.strokeStyle = 'rgba(58,60,57,.96)'; sx.lineWidth = 4.4; sx.lineCap = 'round'; sx.lineJoin = 'round';
+
+/* ---------------- scene pen helpers ---------------- */
+function pen() {
+  const p = [];
+  const P = {
+    p,
+    to(x, y) { p.push([x, y]); },
+    pts(a) { for (const q of a) p.push(q); },
+    arc(cx, cy, rx, ry, a0, a1, n) {
+      n = n || Math.max(6, Math.ceil(Math.abs(a1 - a0) * Math.max(rx, ry) / .9));
+      for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; p.push([cx + rx * Math.cos(a), cy + ry * Math.sin(a)]); }
+    },
+    circ(cx, cy, r, a0 = 0) { P.arc(cx, cy, r, r, a0, a0 + TAU); },
+    wave(x0, x1, y, amp, per, ampF) {
+      const n = Math.ceil(Math.abs(x1 - x0) / .6);
+      for (let i = 0; i <= n; i++) { const x = x0 + (x1 - x0) * i / n, A = ampF ? ampF(x) : amp; p.push([x, y + A * Math.sin((x - x0) / per * TAU)]); }
+    },
+    sun(cx, cy, r, n, len, a0) {
+      for (let i = 0; i < n; i++) {
+        const a = a0 + i * TAU / n, c = Math.cos(a), s = Math.sin(a);
+        P.to(cx + r * c, cy + r * s); P.to(cx + (r + len) * c, cy + (r + len) * s); P.to(cx + r * c, cy + r * s);
+        P.arc(cx, cy, r, r, a, a + TAU / n);
+      }
+    },
+    seq(a) { for (const q of a) p.push([q[0], q[1]]); },
+    sparkle(x, y, s) { for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) { P.to(x + dx * s, y + dy * s); P.to(x, y); } }
+  };
+  return P;
+}
+const quad = (a, c, b, u) => [(1 - u) * (1 - u) * a[0] + 2 * u * (1 - u) * c[0] + u * u * b[0], (1 - u) * (1 - u) * a[1] + 2 * u * (1 - u) * c[1] + u * u * b[1]];
+
+/* ---------------- the twenty scenes ---------------- */
+const SCENES = [
+  { n: 'Cottage', f() {
+    const P = pen(), ry = x => 36 + (x - 65) * 22 / 25;
+    P.seq([[3, 88], [45, 88], [45, 58], [40, 58], [65, 36], [78, ry(78)], [78, 38], [80.5, 38]]);
+    const sm = []; for (let i = 1; i <= 60; i++) { const t = i / 60; sm.push([80.5 + t * 25 + Math.sin(t * TAU * 2) * 2.4, 38 - t * 18]); }
+    P.pts(sm); P.sun(116, 20, 10.5, 12, 5, Math.PI); P.pts(sm.slice().reverse());
+    P.seq([[80.5, 38], [83, 38], [83, ry(83)], [90, 58], [85, 58], [85, 64], [80, 64], [66, 64], [66, 76], [80, 76], [80, 64], [73, 64], [73, 76], [73, 70], [66, 70], [80, 70], [80, 64], [85, 64], [85, 88], [60, 88], [60, 68], [50, 68], [50, 88], [45, 88], [118, 88], [118, 70]]);
+    const a0 = Math.atan2(14, -3);
+    for (let i = 0; i <= 180; i++) { const a = a0 + TAU * i / 180, r = 14 + 1.8 * Math.sin(9 * (a - a0)); P.to(121 + r * Math.cos(a), 56 + r * Math.sin(a)); }
+    P.seq([[124, 70], [124, 88]]);
+    for (let x = 128; x < 148; x += 6) P.seq([[x, 88], [x + 1, 84.5], [x + 2, 88], [x + 3, 85.5], [x + 4, 88]]);
+    P.to(152, 88); return P.p;
+  } },
+  { n: 'Mountain sunset', f() {
+    const P = pen();
+    const cap = (A, T, C) => {
+      const f = .3, a = [T[0] + (A[0] - T[0]) * f, T[1] + (A[1] - T[1]) * f], c = [T[0] + (C[0] - T[0]) * f, T[1] + (C[1] - T[1]) * f], z = [];
+      for (let i = 1; i < 6; i++) { const u = i / 6; z.push([a[0] + (c[0] - a[0]) * u, a[1] + (c[1] - a[1]) * u + (i % 2 ? 2.6 : -.4)]); }
+      P.to(...a); P.pts(z); P.to(...c); P.pts(z.slice().reverse()); P.to(...a); P.to(...T); P.to(...c);
+    };
+    const ridge = (pts, caps) => { P.to(...pts[0]); for (let i = 1; i < pts.length; i++) caps.includes(i) ? cap(pts[i - 1], pts[i], pts[i + 1]) : P.to(...pts[i]); };
+    ridge([[2, 62], [12, 46], [20, 54], [36, 20], [48, 40], [56, 30], [68, 50], [78, 42], [90, 54], [95, 54]], [3, 5]);
+    const cx = 110, cy = 54, r = 15;
+    for (let i = 0; i < 8; i++) {
+      const a = Math.PI + i * Math.PI / 8;
+      if (i > 0) { const c = Math.cos(a), s = Math.sin(a); P.to(cx + (r + 6) * c, cy + (r + 6) * s); P.to(cx + r * c, cy + r * s); }
+      P.arc(cx, cy, r, r, a, a + Math.PI / 8);
+    }
+    ridge([[125, 54], [132, 44], [138, 50], [147, 34], [153, 42]], [3]);
+    const amp = x => .6 + 2.4 * Math.exp(-(((x - 110) / 8) ** 2));
+    for (let k = 0; k < 8; k++) { const y = 62 + k * 5, a = k % 2 ? 2 : 153, b = k % 2 ? 153 : 2; P.to(a, y); P.wave(a, b, y, 0, 7, amp); }
+    return P.p;
+  } },
+  { n: 'Lighthouse', f() {
+    const P = pen(), L = y => 30 + (80 - y) / 50 * 3, R = y => 46 - (80 - y) / 50 * 3;
+    P.seq([[2, 86], [8, 82], [14, 84], [20, 79], [26, 81], [30, 80], [L(64), 64], [R(64), 64], [R(48), 48], [L(48), 48], [33, 30], [31, 30], [31, 28], [34, 28], [34, 25], [2, 15], [2, 33], [34, 25], [34, 22], [33, 22], [43, 22], [38, 15], [38, 11], [38, 15], [33, 22], [42, 22], [42, 25], [153, 13], [153, 37], [42, 25], [42, 28], [34, 28], [42, 28], [45, 28], [45, 30], [43, 30], [R(48), 48], [R(64), 64], [46, 80], [50, 82], [56, 81], [62, 84]]);
+    P.wave(62, 153, 84, 1.3, 9); P.to(153, 90); P.wave(153, 2, 90, 1.3, 9); P.to(2, 96); P.wave(2, 153, 96, 1.3, 9);
+    return P.p;
+  } },
+  { n: 'Sailboat', f() {
+    const P = pen();
+    P.to(2, 66); P.wave(2, 44, 66, 1.2, 8);
+    P.seq([[40, 62], [110, 62], [98, 74], [52, 74], [40, 62], [74, 62], [74, 6], [86, 9], [74, 12], [74, 14], [106, 56], [74, 56], [46, 56], [74, 16], [74, 62], [110, 62], [107, 66]]);
+    P.wave(107, 153, 66, 1.2, 8); P.to(153, 78); P.wave(153, 2, 78, 1.2, 8); P.to(2, 90); P.wave(2, 153, 90, 1.2, 8);
+    return P.p;
+  } },
+  { n: 'City at night', f() {
+    const P = pen();
+    P.arc(16, 16, 10, 10, -Math.PI / 2, -1.5 * Math.PI); P.arc(16, 16, 5, 10, Math.PI / 2, 1.5 * Math.PI);
+    P.seq([[2, 6], [2, 90], [4, 90]]);
+    let x = 4;
+    const B = [[14, 40, 'f'], [10, 58, 'v'], [16, 30, 'f'], [9, 72, 's'], [17, 48, 'w'], [12, 62, 'f'], [15, 36, 'v'], [10, 54, 's'], [14, 44, 'f'], [12, 66, 'w'], [13, 34, 'f']];
+    for (const [w, h, t] of B) {
+      const top = 90 - h, x1 = x + w;
+      P.to(x, 90); P.to(x, top);
+      if (t === 's') { const m = x + w / 2; P.seq([[m - 2, top], [m, top - 12], [m, top - 22], [m, top - 12], [m + 2, top]]); }
+      if (t === 'v') for (let c = x + 2.5; c < x1 - 1; c += 2.5) P.seq([[c, top], [c, 88], [c, top]]);
+      P.to(x1, top);
+      if (t === 'f' || t === 'w') { const st = t === 'w' ? 4 : 6; for (let y = top + st; y < 88; y += st) P.seq([[x1, y], [x, y], [x1, y]]); }
+      P.to(x1, 90); x = x1;
+    }
+    P.to(153, 90); P.to(2, 90); return P.p;
+  } },
+  { n: 'Spirograph', f() {
+    const P = pen(), R = 10, r = 7, d = 6, k = 46 / ((R - r) + d);
+    for (let i = 0; i <= 6000; i++) { const t = i / 6000 * TAU * 7; P.to(77.5 + k * ((R - r) * Math.cos(t) + d * Math.cos((R - r) / r * t)), 50 + k * ((R - r) * Math.sin(t) - d * Math.sin((R - r) / r * t))); }
+    return P.p;
+  } },
+  { n: 'Flower garden', f() {
+    const P = pen(), G = 90;
+    const grass = (a, b) => { for (let gx = a + 4; gx < b - 6; gx += 7) P.seq([[gx, G], [gx + 1, G - 3], [gx + 2, G], [gx + 3, G - 4.5], [gx + 4, G]]); };
+    P.to(2, G); let last = 2;
+    for (const [x, h, k, R, side] of [[28, 44, 5, 12, 1], [77, 62, 4, 15, -1], [126, 40, 3, 11, 1]]) {
+      grass(last, x); P.to(x, G);
+      const ym = G - h * .45; P.to(x, ym);
+      const lx = x + side * 13, ly = ym - 8, dx = lx - x, dy = ly - ym, ln = Math.hypot(dx, dy), nx = -dy / ln, ny = dx / ln;
+      for (let i = 1; i <= 16; i++) { const u = i / 16, w = 3.6 * Math.sin(Math.PI * u); P.to(x + dx * u + nx * w, ym + dy * u + ny * w); }
+      for (let i = 15; i >= 0; i--) { const u = i / 16, w = 3.6 * Math.sin(Math.PI * u); P.to(x + dx * u - nx * w, ym + dy * u - ny * w); }
+      const cy = G - h; P.to(x, cy);
+      const t0 = Math.PI / (2 * k), span = k % 2 ? Math.PI : TAU;
+      for (let i = 0; i <= 400; i++) { const t = t0 + span * i / 400, r = R * Math.cos(k * t); P.to(x + r * Math.cos(t), cy + r * Math.sin(t)); }
+      P.circ(x, cy, 2.6, 0); P.to(x, cy); P.to(x, G); last = x;
+    }
+    grass(last, 153); P.to(153, G); return P.p;
+  } },
+  { n: 'Nested hearts', f() {
+    const P = pen(), cx = 77.5, cy = 44;
+    for (let s = 2.6; s > .35; s -= .32)
+      for (let i = 0; i <= 300; i++) { const t = i / 300 * TAU; P.to(cx + s * 16 * Math.sin(t) ** 3, cy - s * (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t))); }
+    return P.p;
+  } },
+  { n: 'Hilbert maze', f() {
+    const P = pen(), N = 32, sz = 90, st = sz / (N - 1), x0 = 77.5 - sz / 2, y0 = 5;
+    for (let d = 0; d < N * N; d++) {
+      let t = d, x = 0, y = 0;
+      for (let s = 1; s < N; s *= 2) {
+        const rx = 1 & (t / 2), ry = 1 & (t ^ rx);
+        if (ry === 0) { if (rx === 1) { x = s - 1 - x; y = s - 1 - y; } const tmp = x; x = y; y = tmp; }
+        x += s * rx; y += s * ry; t = Math.floor(t / 4);
+      }
+      P.to(x0 + x * st, y0 + y * st);
+    }
+    P.seq([[x0 + sz + 3, y0], [x0 + sz + 3, y0 + sz + 3], [x0 - 3, y0 + sz + 3], [x0 - 3, y0 - 3], [x0 + sz + 3, y0 - 3], [x0 + sz + 3, y0]]);
+    return P.p;
+  } },
+  { n: 'Harmonograph', f() {
+    const P = pen();
+    for (let i = 0; i <= 7000; i++) { const t = i * .03, e1 = Math.exp(-.011 * t), e2 = Math.exp(-.009 * t); P.to(77.5 + 34 * (Math.sin(2 * t + .3) * e1 + Math.sin(3.01 * t) * e2), 50 + 22 * (Math.sin(3 * t + 1.6) * e1 + Math.sin(2.005 * t + .5) * e2)); }
+    return P.p;
+  } },
+  { n: 'Pine forest', f() {
+    const P = pen(), G = 90; P.to(2, G);
+    for (const [x, h] of [[12, 38], [27, 58], [42, 32], [58, 72], [76, 46], [92, 64], [108, 36], [124, 56], [142, 44]]) {
+      const w = h * .46, ht = h, yk = k => G - ht * k * .26, hw = k => w / 2 * (1 - k * .24);
+      const L = [[x - hw(0), G]];
+      for (let k = 1; k < 4; k++) L.push([x - hw(k) * .5, yk(k)], [x - hw(k), yk(k)]);
+      P.seq(L); P.to(x, G - h); P.seq(L.slice().reverse().map(([px, py]) => [2 * x - px, py]));
+    }
+    P.to(153, G); return P.p;
+  } },
+  { n: 'Castle', f() {
+    const P = pen(), G = 90;
+    P.seq([[2, G], [20, G], [20, 40], [18, 40], [29, 18], [29, 9], [37, 11.5], [29, 14], [29, 18], [40, 40], [38, 40], [38, 52]]);
+    for (let x = 38; x < 117; x += 8) P.seq([[x, 52], [x, 47], [x + 4, 47], [x + 4, 52]]);
+    P.seq([[117, 52], [117, 40], [115, 40], [126, 18], [126, 9], [134, 11.5], [126, 14], [126, 18], [137, 40], [135, 40], [135, G], [153, G], [135, G], [87, G], [87, 72]]);
+    P.arc(77.5, 72, 9.5, 9.5, 0, -Math.PI); P.to(68, G);
+    for (let x = 71; x < 87; x += 3) P.seq([[x, G], [x, 72 - Math.sqrt(Math.max(0, 90.25 - (x - 77.5) ** 2))], [x, G]]);
+    P.to(20, G); return P.p;
+  } },
+  { n: 'Rocket to the moon', f() {
+    const P = pen();
+    P.seq([[50, 70], [48, 78], [52, 76], [51, 86], [55, 82], [55, 94], [57, 82], [60, 86], [58, 76], [62, 78], [60, 70], [61, 66], [63, 66], [72, 72], [63, 52], [63, 44], [47, 44], [63, 44], [63, 26]]);
+    for (let i = 1; i <= 20; i++) P.to(...quad([63, 26], [63, 12], [55, 8], i / 20));
+    const tr = []; for (let i = 1; i <= 48; i++) { const u = i / 48; tr.push([55 + u * 49, 8 + 24 * u - 14 * Math.sin(Math.PI * u)]); }
+    tr.forEach((q, i) => { P.to(...q); if (i % 8 === 4) P.sparkle(q[0], q[1], 2.4); });
+    P.circ(122, 32, 18, Math.PI);
+    for (const [cx, cy, r] of [[114, 26, 3], [126, 41, 4.5], [131, 22, 2.6]]) { P.to(cx - r, cy); P.circ(cx, cy, r, Math.PI); }
+    P.to(104, 32); P.pts(tr.slice().reverse()); P.to(55, 8);
+    for (let i = 1; i <= 20; i++) P.to(...quad([55, 8], [47, 12], [47, 26], i / 20));
+    P.seq([[47, 36], [50.5, 36]]); P.circ(55, 36, 4.5, Math.PI);
+    P.seq([[47, 36], [47, 52], [38, 72], [47, 66], [49, 66], [50, 70]]);
+    return P.p;
+  } },
+  { n: 'Fish', f() {
+    const P = pen(), sn = x => Math.pow(Math.max(0, Math.sin(Math.PI * (x - 43) / 70)), .8), yu = x => 50 - 18 * sn(x), yl = x => 50 + 15 * sn(x);
+    const weed = (x0, h) => { for (let i = 0; i <= 30; i++) { const u = i / 30; P.to(x0 + 2 * Math.sin(u * 9), 98 - h * u); } for (let i = 30; i >= 0; i--) { const u = i / 30; P.to(x0 + 3 + 2 * Math.sin(u * 9 + .6), 98 - h * u); } };
+    P.to(4, 98); weed(6, 38); P.to(20, 98); weed(22, 26); P.seq([[30, 98], [30, 64], [43, 50]]);
+    for (let x = 43; x <= 113; x++) P.to(x, yl(x));
+    const bb = [[116, 46, 1.8], [120, 40, 2.6], [125, 32, 3.2], [131, 22, 4], [137, 11, 4.6]];
+    for (const [cx, cy, r] of bb) { P.to(cx - r, cy); P.circ(cx, cy, r, Math.PI); }
+    for (let i = bb.length - 1; i >= 0; i--) P.to(bb[i][0] - bb[i][2], bb[i][1]);
+    P.to(113, 50);
+    for (let x = 113; x >= 43; x--) {
+      P.to(x, yu(x));
+      if (x === 103) { P.to(102, 42.4); P.circ(102, 45, 2.6, -Math.PI / 2); P.to(102, 42.4); P.to(x, yu(x)); }
+      if (x === 94) { const g = []; for (let i = 0; i <= 16; i++) { const v = i / 16; g.push([94 + 4 * Math.sin(Math.PI * v), yu(94) + (yl(94) - yu(94)) * v]); } P.pts(g); P.pts(g.slice().reverse()); }
+      if (x === 70) { P.to(62, yu(62) - 9); P.to(55, yu(55)); P.to(x, yu(x)); }
+    }
+    P.seq([[30, 36], [35, 50], [30, 64], [30, 98], [110, 98]]); weed(112, 44); P.to(128, 98); weed(130, 30); P.to(153, 98);
+    return P.p;
+  } },
+  { n: 'Koch snowflake', f() {
+    let pts = []; const R = 46, cx = 77.5, cy = 50, h = Math.sqrt(3) / 2;
+    for (let i = 0; i < 3; i++) { const a = -Math.PI / 2 + i * TAU / 3; pts.push([cx + R * Math.cos(a), cy + R * Math.sin(a)]); }
+    pts.push(pts[0]);
+    for (let lv = 0; lv < 4; lv++) {
+      const n = [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [ax, ay] = pts[i], [bx, by] = pts[i + 1], dx = (bx - ax) / 3, dy = (by - ay) / 3, px = ax + dx, py = ay + dy;
+        n.push([ax, ay], [px, py], [px + dx * .5 + dy * h, py - dx * h + dy * .5], [ax + 2 * dx, ay + 2 * dy]);
+      }
+      n.push(pts[pts.length - 1]); pts = n;
+    }
+    return pts;
+  } },
+  { n: 'Cat', f() {
+    const P = pen(), D = Math.PI / 180, e = a => [77 + 34 * Math.cos(a), 54 + 28 * Math.sin(a)];
+    for (let d = 180; d <= 540; d += 2) {
+      if (d > 200 && d < 240) { if (d === 202) P.to(50, 12); continue; }
+      if (d > 300 && d < 340) { if (d === 302) P.to(104, 12); continue; }
+      P.to(...e(d * D));
+    }
+    const eye = (cx, cy, dir) => {
+      const a = [], b = [];
+      for (let i = 0; i <= 16; i++) { const u = i / 16, x = cx + dir * (-6 + 12 * u); a.push([x, cy - 3.6 * Math.sin(Math.PI * u)]); b.push([x, cy + 3.6 * Math.sin(Math.PI * u)]); }
+      P.pts(a); P.pts(b.slice().reverse()); P.seq([[cx, cy], [cx, cy - 3.4], [cx, cy + 3.4], [cx, cy]]); P.to(cx + dir * 6, cy);
+    };
+    eye(62, 46, 1); P.seq([[73, 59], [81, 59], [77, 64], [73, 59], [77, 64], [77, 67]]);
+    P.arc(73, 67, 4, 3, 0, Math.PI);
+    P.seq([[66, 64], [30, 56], [66, 64], [28, 64], [66, 65], [31, 72], [66, 65], [69, 67]]);
+    P.arc(73, 67, 4, 3, Math.PI, 0); P.arc(81, 67, 4, 3, Math.PI, 0);
+    P.seq([[88, 64], [124, 56], [88, 64], [126, 64], [88, 65], [123, 72], [88, 65], [98, 46]]);
+    eye(92, 46, -1); return P.p;
+  } },
+  { n: 'Fractal tree', f() {
+    const P = pen(), rnd = rngf(7); P.seq([[2, 94], [77.5, 94]]);
+    const br = (x, y, a, l, d) => {
+      const nx = x + l * Math.cos(a), ny = y + l * Math.sin(a); P.to(nx, ny);
+      if (d > 0) {
+        br(nx, ny, a - .42 - rnd() * .12, l * (.7 + rnd() * .06), d - 1); P.to(nx, ny);
+        br(nx, ny, a + .36 + rnd() * .12, l * (.7 + rnd() * .06), d - 1); P.to(nx, ny);
+      } else { P.circ(nx + .9 * Math.cos(a), ny + .9 * Math.sin(a), .9, a + Math.PI); P.to(nx, ny); }
+    };
+    br(77.5, 94, -Math.PI / 2, 21, 9); P.seq([[77.5, 94], [153, 94]]); return P.p;
+  } },
+  { n: 'Star tunnel', f() {
+    const P = pen(), cx = 77.5, cy = 53;
+    for (let k = 0; k < 11; k++) {
+      const R = 48 * Math.pow(.8, k), r = R * .42, rot = k * .16;
+      for (let i = 0; i <= 10; i++) { const a = -Math.PI / 2 + rot + i * Math.PI / 5, q = i % 2 ? r : R; P.to(cx + q * Math.cos(a), cy + q * Math.sin(a)); }
+    }
+    return P.p;
+  } },
+  { n: 'Ferris wheel', f() {
+    const P = pen(), cx = 77.5, cy = 40, R = 30, h = 4, N = 12, G = 94, pt = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+    P.seq([[2, G], [52, G], [cx, cy], pt(h, 0)]);
+    for (let i = 0; i < N; i++) {
+      const a = i * TAU / N, b = (i + 1) * TAU / N;
+      if (i % 2 === 0) { P.to(...pt(h, a)); P.to(...pt(R, a)); P.arc(cx, cy, R, R, a, b); P.to(...pt(h, b)); }
+      else P.arc(cx, cy, h, h, a, b);
+    }
+    P.to(...pt(R, 0));
+    for (let i = 0; i < N; i++) {
+      const a = i * TAU / N, [x, y] = pt(R, a);
+      P.seq([[x, y], [x, y + 2], [x - 3.2, y + 2.5], [x - 3.2, y + 7]]); P.arc(x, y + 7, 3.2, 1.6, Math.PI, 0);
+      P.seq([[x + 3.2, y + 2.5], [x, y + 2], [x, y]]); P.arc(cx, cy, R, R, a, a + TAU / N);
+    }
+    P.seq([[cx, cy], [98.3, 84], [56.7, 84], [98.3, 84], [103, G], [153, G]]); return P.p;
+  } },
+  { n: 'Spiral galaxy', f() {
+    const P = pen(), cx = 77.5, cy = 50, b = .24, sy = .78, sp = (r, a) => [cx + r * Math.cos(a), cy + sy * r * Math.sin(a)];
+    for (let i = 0; i <= 160; i++) P.to(...sp(5 * i / 160, i * .32));
+    const th = Math.log(56 / 3) / b;
+    for (let arm = 0; arm < 2; arm++) {
+      const o = arm * Math.PI;
+      for (let i = 0; i <= 320; i++) { const t = th * i / 320; P.to(...sp(3 * Math.exp(b * t), t + o)); }
+      const tip = sp(56, th + o); P.sparkle(tip[0], tip[1], 3);
+      for (let i = 320; i >= 0; i--) { const t = th * i / 320; P.to(...sp(3 * Math.exp(b * t) * .86, t + o + .28)); }
+    }
+    return P.p;
+  } }
+];
+const NS = SCENES.length, cache = [];
+const getScene = i => cache[i] || (cache[i] = SCENES[i].f().map(([x, y]) => [clamp(x, 0, UW), clamp(y, 0, UH)]));
+
+/* ---------------- image → one continuous line (no AI) ---------------- */
+function stipple(img) {
+  const ar = img.naturalWidth / img.naturalHeight;
+  let w = 150, h = 150 / ar; if (h > 96) { h = 96; w = 96 * ar; }
+  const res = 2, gw = Math.max(8, Math.round(w * res)), gh = Math.max(8, Math.round(h * res));
+  const c = document.createElement('canvas'); c.width = gw; c.height = gh;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, gw, gh); g.drawImage(img, 0, 0, gw, gh);
+  const d = g.getImageData(0, 0, gw, gh).data, n = gw * gh, L = new Float32Array(n);
+  for (let i = 0; i < n; i++) L[i] = (d[4 * i] * .299 + d[4 * i + 1] * .587 + d[4 * i + 2] * .114) / 255;
+  const srt = Float32Array.from(L).sort(), lo = srt[Math.floor(n * .02)], hi = srt[Math.floor(n * .98)], span = Math.max(.08, hi - lo);
+  const D = new Float32Array(n); let sum = 0;
+  for (let i = 0; i < n; i++) { let v = clamp(1 - (L[i] - lo) / span, 0, 1); v = Math.pow(v, 1.25); if (v < .07) v = 0; D[i] = v; sum += v; }
+  const base = .2, est = sum * base;
+  const k = est > 5500 ? base * 5500 / est : est < 2200 ? Math.min(base * 3.5, base * 2200 / Math.max(est, 1)) : base;
+  const E = new Float32Array(n), xs = [], ys = [], x0 = (UW - w) / 2, y0 = (UH - h) / 2, rnd = rngf(42);
+  for (let y = 0; y < gh; y++) {
+    const ltr = y % 2 === 0, dir = ltr ? 1 : -1;
+    for (let j = 0; j < gw; j++) {
+      const x = ltr ? j : gw - 1 - j, i = y * gw + x, p = Math.min(1, D[i] * k) + E[i];
+      let out = 0;
+      if (p >= .5 && D[i] > 0) { out = 1; xs.push(x0 + (x + .5 + (rnd() - .5) * .6) / res); ys.push(y0 + (y + .5 + (rnd() - .5) * .6) / res); }
+      const err = D[i] > 0 ? p - out : Math.min(0, p - out);
+      const xa = x + dir, xb = x - dir;
+      if (xa >= 0 && xa < gw) E[i + dir] += err * 7 / 16;
+      if (y + 1 < gh) { if (xb >= 0 && xb < gw) E[i + gw - dir] += err * 3 / 16; E[i + gw] += err * 5 / 16; if (xa >= 0 && xa < gw) E[i + gw + dir] += err / 16; }
+    }
+  }
+  return { xs, ys };
+}
+
+function solveTour({ xs, ys }, sx0, sy0) {
+  const n = xs.length; if (n < 2) return n ? [[xs[0], ys[0]]] : [];
+  const C = 2, GW = Math.ceil(UW / C) + 2, GH = Math.ceil(UH / C) + 2;
+  const gx = i => clamp(Math.floor(xs[i] / C), 0, GW - 1), gy = i => clamp(Math.floor(ys[i] / C), 0, GH - 1);
+  const cellOf = i => gx(i) + gy(i) * GW;
+  const sg = Array.from({ length: GW * GH }, () => []);
+  for (let i = 0; i < n; i++) sg[cellOf(i)].push(i);
+  const d2 = (a, b) => { const dx = xs[a] - xs[b], dy = ys[a] - ys[b]; return dx * dx + dy * dy; };
+  const dist = (a, b) => Math.sqrt(d2(a, b));
+  const ring = (cx, cy, r, grid, fn) => {
+    if (r === 0) { if (cx >= 0 && cy >= 0 && cx < GW && cy < GH) for (const j of grid[cx + cy * GW]) fn(j); return; }
+    const visit = (x, y) => { if (x >= 0 && y >= 0 && x < GW && y < GH) for (const j of grid[x + y * GW]) fn(j); };
+    for (let dx = -r; dx <= r; dx++) { visit(cx + dx, cy - r); visit(cx + dx, cy + r); }
+    for (let dy = -r + 1; dy < r; dy++) { visit(cx - r, cy + dy); visit(cx + r, cy + dy); }
+  };
+  // k nearest neighbours
+  const K = 8, nb = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const cand = [], cx = gx(i), cy = gy(i);
+    for (let r = 0; r <= 14; r++) { ring(cx, cy, r, sg, j => { if (j !== i) cand.push([d2(i, j), j]); }); if (cand.length > K && r >= 1) break; }
+    cand.sort((a, b) => a[0] - b[0]); nb[i] = cand.slice(0, K).map(c => c[1]);
+  }
+  // greedy nearest-neighbour walk
+  const bk = sg.map(a => a.slice()), where = new Int32Array(n);
+  bk.forEach(a => a.forEach((j, ix) => { where[j] = ix; }));
+  const rem = j => { const a = bk[cellOf(j)], ix = where[j], last = a.pop(); if (last !== j) { a[ix] = last; where[last] = ix; } };
+  let cur = 0, bd = Infinity;
+  for (let i = 0; i < n; i++) { const dx = xs[i] - sx0, dy = ys[i] - sy0, v = dx * dx + dy * dy; if (v < bd) { bd = v; cur = i; } }
+  const t = new Int32Array(n); t[0] = cur; rem(cur);
+  const maxR = Math.max(GW, GH);
+  for (let k = 1; k < n; k++) {
+    const cx = gx(cur), cy = gy(cur); let best = -1, bdd = Infinity;
+    for (let r = 0; r <= maxR; r++) {
+      if (best >= 0 && r > 0 && ((r - 1) * C) ** 2 > bdd) break;
+      ring(cx, cy, r, bk, j => { const v = d2(cur, j); if (v < bdd) { bdd = v; best = j; } });
+    }
+    t[k] = best; rem(best); cur = best;
+  }
+  // 2-opt on the open path with neighbour lists
+  const pos = new Int32Array(n); for (let i = 0; i < n; i++) pos[t[i]] = i;
+  const rev = (a, b) => { while (a < b) { const x = t[a], y = t[b]; t[a] = y; t[b] = x; pos[y] = a; pos[x] = b; a++; b--; } };
+  const deadline = performance.now() + 1400;
+  let improved = true;
+  while (improved && performance.now() < deadline) {
+    improved = false;
+    for (let i = 0; i < n - 1; i++) {
+      const a = t[i], b = t[i + 1], dab = dist(a, b);
+      for (const c of nb[a]) {
+        const dac = dist(a, c); if (dac >= dab) break;
+        const j = pos[c];
+        if (j > i + 1) {
+          const delta = j < n - 1 ? dac + dist(b, t[j + 1]) - dab - dist(c, t[j + 1]) : dac - dab;
+          if (delta < -1e-7) { rev(i + 1, j); improved = true; break; }
+        } else if (j < i) {
+          const e = t[j + 1], delta = dac + dist(e, b) - dab - dist(c, e);
+          if (delta < -1e-7) { rev(j + 1, i); improved = true; break; }
+        }
+      }
+      if ((i & 1023) === 0 && performance.now() > deadline) break;
+    }
+  }
+  return Array.from(t, i => [xs[i], ys[i]]);
+}
+
+/* ---------------- three.js toy ---------------- */
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputEncoding = THREE.sRGBEncoding;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = .92;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const el = renderer.domElement; el.tabIndex = 0; el.setAttribute('aria-label', 'Three-dimensional two-knob drawing toy');
+document.body.appendChild(el);
+
+const scene = new THREE.Scene();
+const cam = new THREE.PerspectiveCamera(30, 1, .1, 200);
+scene.add(new THREE.HemisphereLight(0xfff6ee, 0x3a2a28, .75));
+const key = new THREE.DirectionalLight(0xffffff, 1.15); key.position.set(7, 11, 14); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -13, right: 13, top: 13, bottom: -13, near: 1, far: 60 });
+key.shadow.bias = -.0004; scene.add(key);
+const fillL = new THREE.DirectionalLight(0xffe8e0, .35); fillL.position.set(-9, 3, 8); scene.add(fillL);
+const rimL = new THREE.DirectionalLight(0xffffff, .55); rimL.position.set(0, 6, -10); scene.add(rimL);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(90, 90), new THREE.ShadowMaterial({ opacity: .2, depthWrite: false }));
+floor.rotation.x = -Math.PI / 2; floor.position.y = -5.6; floor.receiveShadow = true; scene.add(floor);
+
+const toy = new THREE.Group(); toy.rotation.order = 'YXZ'; scene.add(toy);
+function rr(w, h, r, cx = 0, cy = 0) {
+  const s = new THREE.Shape(), x = cx - w / 2, y = cy - h / 2;
+  s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r);
+  s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r);
+  s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y); return s;
+}
+const red = new THREE.MeshPhysicalMaterial({ color: 0xa90b16, roughness: .3, clearcoat: .7, clearcoatRoughness: .22 });
+const bodyG = new THREE.ExtrudeGeometry(rr(10.6, 8, 1), { depth: 1, bevelEnabled: true, bevelThickness: .3, bevelSize: .3, bevelSegments: 8, curveSegments: 24 });
+bodyG.center();
+const body = new THREE.Mesh(bodyG, red); body.castShadow = true; toy.add(body);
+const FZ = .8, SCY = .45, SCW = 7.8, SCH = 5.1;
+const ringShape = rr(8.5, 5.8, .55, 0, SCY); ringShape.holes.push(rr(SCW, SCH, .28, 0, SCY));
+const ring = new THREE.Mesh(new THREE.ExtrudeGeometry(ringShape, { depth: .08, bevelEnabled: true, bevelThickness: .06, bevelSize: .06, bevelSegments: 4, curveSegments: 16 }), red);
+ring.position.z = FZ; ring.castShadow = true; toy.add(ring);
+
+const tex = new THREE.CanvasTexture(scr); tex.encoding = THREE.sRGBEncoding; tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+const screenM = new THREE.Mesh(new THREE.PlaneGeometry(SCW, SCH), new THREE.MeshStandardMaterial({ map: tex, roughness: .62, metalness: .12 }));
+screenM.position.set(0, SCY, FZ + .005); toy.add(screenM);
+
+const white = new THREE.MeshStandardMaterial({ color: 0xf3efe6, roughness: .42 });
+function makeKnob(role) {
+  const g = new THREE.CylinderGeometry(.64, .68, .56, 192, 1), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i), r = Math.hypot(x, z); if (r > .5) { const k = 1 + .035 * Math.max(0, Math.cos(Math.atan2(z, x) * 40)); p.setX(i, x * k); p.setZ(i, z * k); } }
+  g.computeVertexNormals(); g.rotateX(Math.PI / 2);
+  const grp = new THREE.Group(), m = new THREE.Mesh(g, white); m.castShadow = true; grp.add(m);
+  const cap = new THREE.Mesh(new THREE.CircleGeometry(.5, 64), new THREE.MeshStandardMaterial({ color: 0xe9e4d9, roughness: .5 })); cap.position.z = .282; grp.add(cap);
+  const dot = new THREE.Mesh(new THREE.CircleGeometry(.055, 24), new THREE.MeshStandardMaterial({ color: 0xbdb5a6, roughness: .6 })); dot.position.set(0, .38, .284); grp.add(dot);
+  grp.traverse(o => { o.userData.role = role; });
+  return grp;
+}
+const knobL = makeKnob('kL'), knobR = makeKnob('kR');
+knobL.position.set(-4.25, -3.3, FZ + .28); knobR.position.set(4.25, -3.3, FZ + .28); toy.add(knobL, knobR);
+
+const STW = 2048, STH = 160;
+const stc = document.createElement('canvas'); stc.width = STW; stc.height = STH; const stx = stc.getContext('2d');
+const stripTex = new THREE.CanvasTexture(stc); stripTex.encoding = THREE.sRGBEncoding; stripTex.anisotropy = tex.anisotropy;
+const strip = new THREE.Mesh(new THREE.PlaneGeometry(6.4, .5), new THREE.MeshBasicMaterial({ map: stripTex, transparent: true, toneMapped: false }));
+strip.position.set(0, -3.3, FZ + .004); strip.userData.role = 'strip'; toy.add(strip);
+
+const ttc = document.createElement('canvas'); ttc.width = 1024; ttc.height = 176; const ttx = ttc.getContext('2d');
+const titleTex = new THREE.CanvasTexture(ttc); titleTex.encoding = THREE.sRGBEncoding;
+const title = new THREE.Mesh(new THREE.PlaneGeometry(3.4, .58), new THREE.MeshBasicMaterial({ map: titleTex, transparent: true, toneMapped: false }));
+title.position.set(0, 3.72, FZ + .004); toy.add(title);
+[body, ring, screenM, title].forEach(o => { o.userData.role = 'toy'; });
+
+function drawTitle() {
+  ttx.clearRect(0, 0, 1024, 176);
+  ttx.font = '96px Pacifico, cursive'; ttx.textAlign = 'center'; ttx.textBaseline = 'middle';
+  ttx.fillStyle = 'rgba(70,0,0,.45)'; ttx.fillText('Doodle Screen', 512, 92);
+  const gr = ttx.createLinearGradient(0, 30, 0, 150); gr.addColorStop(0, '#ffe7a3'); gr.addColorStop(1, '#d9a63a');
+  ttx.fillStyle = gr; ttx.fillText('Doodle Screen', 512, 86); titleTex.needsUpdate = true;
+}
+
+/* ---------------- drawing state ---------------- */
+const SPEEDS = [.25, .5, 1, 2, 4, 8, 16, 40], BASE = 30, K = .22, SHAKE_DUR = .9;
+const pos = { x: 77.5, y: 50 };
+let path = null, seg = 0, segT = 0, playing = false, speedI = 3, sceneI = 0, mode = 'scene', imagePath = null, busy = false, dirty = true;
+let shakeT = 0, shakeCb = null, shakeTarget = null, hoverId = null, wobble = 0;
+
+function strokePts(from, pts) {
+  sx.beginPath(); sx.moveTo(OX + from[0] * S, OY + from[1] * S);
+  for (const p of pts) sx.lineTo(OX + p[0] * S, OY + p[1] * S);
+  sx.stroke(); dirty = true;
+}
+function erase(a) { sx.globalAlpha = a; sx.drawImage(bg, 0, 0); sx.globalAlpha = 1; dirty = true; }
+function advance(dist) {
+  const from = [pos.x, pos.y], out = [];
+  while (dist > 0 && path && seg < path.length - 1) {
+    const a = path[seg], b = path[seg + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]), rem = L - segT;
+    if (dist < rem) { segT += dist; dist = 0; const t = segT / L; pos.x = a[0] + (b[0] - a[0]) * t; pos.y = a[1] + (b[1] - a[1]) * t; }
+    else { dist -= rem; seg++; segT = 0; pos.x = b[0]; pos.y = b[1]; }
+    out.push([pos.x, pos.y]);
+  }
+  if (out.length) strokePts(from, out);
+  if (path && seg >= path.length - 1) { playing = false; path = null; drawStrip(); }
+}
+function startPath(pts) { path = [[pos.x, pos.y], ...pts]; seg = 0; segT = 0; playing = true; drawStrip(); }
+function nudge(dx, dy) {
+  if (shakeT > 0) return;
+  if (playing) { playing = false; drawStrip(); }
+  const from = [pos.x, pos.y];
+  pos.x = clamp(pos.x + dx, 0, UW); pos.y = clamp(pos.y + dy, 0, UH);
+  strokePts(from, [[pos.x, pos.y]]);
+  if (path) { path[seg] = [pos.x, pos.y]; segT = 0; }
+}
+function shake(cb, target) { shakeT = SHAKE_DUR; shakeCb = cb || null; shakeTarget = target || null; playing = false; path = null; drawStrip(); }
+function selectScene(i) {
+  if (busy) return;
+  sceneI = (i + NS) % NS; mode = 'scene';
+  const pts = getScene(sceneI); shake(() => startPath(pts), pts[0]);
+}
+function playImage() { const pts = imagePath; shake(() => startPath(pts), pts[0]); }
+function act(id) {
+  if (busy && id !== 'speed') return;
+  if (id === 'prev') selectScene(sceneI - (mode === 'scene' ? 1 : 0));
+  else if (id === 'next' || id === 'name') selectScene(sceneI + (mode === 'scene' ? 1 : 0));
+  else if (id === 'play') {
+    if (shakeT > 0) return;
+    if (playing) playing = false;
+    else if (path) { path[seg] = [pos.x, pos.y]; segT = 0; playing = true; }
+    else if (mode === 'image' && imagePath) playImage();
+    else selectScene(sceneI);
+    drawStrip();
+  }
+  else if (id === 'speed') { speedI = (speedI + 1) % SPEEDS.length; drawStrip(); }
+  else if (id === 'image') file.click();
+  else if (id === 'shake') { shake(); wobble = 1; }
+}
+
+/* ---------------- control strip printed on the frame ---------------- */
+const ITEMS = [['prev', 120], ['name', 780], ['next', 120], ['play', 190], ['speed', 230], ['image', 300], ['shake', 300]];
+function itemAt(u) { let x = 4; for (const [id, w] of ITEMS) { if (u * STW >= x && u * STW < x + w) return id; x += w; } return null; }
+function drawStrip() {
+  stx.clearRect(0, 0, STW, STH);
+  let x = 4; const cy = STH / 2;
+  for (const [id, w] of ITEMS) {
+    const hov = hoverId === id, col = hov ? '#fff6d8' : '#f2d488', mid = x + w / 2;
+    if (hov) { stx.fillStyle = 'rgba(255,255,255,.13)'; stx.beginPath(); stx.roundRect ? stx.roundRect(x + 8, 18, w - 16, STH - 36, 30) : stx.rect(x + 8, 18, w - 16, STH - 36); stx.fill(); }
+    for (const pass of [0, 1]) {
+      const c = pass ? col : 'rgba(70,0,0,.5)', oy = pass ? 0 : 4;
+      stx.fillStyle = c; stx.strokeStyle = c; stx.lineWidth = 11; stx.lineCap = 'round'; stx.lineJoin = 'round';
+      if (id === 'prev' || id === 'next') {
+        const d = id === 'prev' ? -1 : 1; stx.beginPath(); stx.moveTo(mid - d * 10, cy - 24 + oy); stx.lineTo(mid + d * 12, cy + oy); stx.lineTo(mid - d * 10, cy + 24 + oy); stx.stroke();
+      } else if (id === 'play') {
+        stx.beginPath();
+        if (playing) { stx.rect(mid - 22, cy - 26 + oy, 15, 52); stx.rect(mid + 7, cy - 26 + oy, 15, 52); }
+        else { stx.moveTo(mid - 18, cy - 28 + oy); stx.lineTo(mid + 26, cy + oy); stx.lineTo(mid - 18, cy + 28 + oy); stx.closePath(); }
+        stx.fill();
+      } else {
+        const txt = id === 'name' ? (busy ? 'TRACING YOUR IMAGE…' : mode === 'image' ? 'YOUR IMAGE' : `${String(sceneI + 1).padStart(2, '0')}  ${SCENES[sceneI].n.toUpperCase()}`)
+          : id === 'speed' ? `${SPEEDS[speedI]}×` : id === 'image' ? 'IMAGE' : 'SHAKE';
+        let fs = 68; stx.font = `600 ${fs}px Fredoka, system-ui, sans-serif`;
+        const mw = stx.measureText(txt).width; if (mw > w - 30) { fs = Math.floor(fs * (w - 30) / mw); stx.font = `600 ${fs}px Fredoka, system-ui, sans-serif`; }
+        stx.textAlign = 'center'; stx.textBaseline = 'middle'; stx.fillText(txt, mid, cy + 3 + oy);
+      }
+    }
+    x += w;
+  }
+  stripTex.needsUpdate = true;
+}
+
+/* ---------------- camera, view and input ---------------- */
+let zoom = 1, baseDist = 20, yaw = -.3, pitch = .1, vyaw = 0, vpitch = 0;
+const toyPos = new THREE.Vector2(0, 0);
+function resize() {
+  const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); cam.aspect = w / h;
+  const t = Math.tan(cam.fov * Math.PI / 360); baseDist = Math.max(4.9 / t, 6.3 / (t * cam.aspect)) + 1; cam.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), tmp = new THREE.Vector3();
+function pick(e) {
+  ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); ray.setFromCamera(ndc, cam);
+  const h = ray.intersectObjects(toy.children, true)[0]; if (!h) return null;
+  const role = h.object.userData.role || 'toy';
+  if (role === 'strip') { const id = h.uv ? itemAt(h.uv.x) : null; return id ? { role, id } : { role: 'toy' }; }
+  return { role };
+}
+function knobAngle(e, role) {
+  (role === 'kL' ? knobL : knobR).getWorldPosition(tmp).project(cam);
+  return Math.atan2(e.clientY - (1 - tmp.y) / 2 * innerHeight, e.clientX - (tmp.x + 1) / 2 * innerWidth);
+}
+const ptrs = new Map();
+let drag = null, moved = 0, lastX = 0, lastY = 0, lastT = 0, knobPrev = 0, pinch0 = 1, zoom0 = 1, lastSign = 0;
+const pinchDist = () => { const [a, b] = [...ptrs.values()]; return Math.hypot(a.x - b.x, a.y - b.y) || 1; };
+
+el.addEventListener('pointerdown', e => {
+  el.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) { drag = 'pinch'; pinch0 = pinchDist(); zoom0 = zoom; return; }
+  moved = 0; lastX = e.clientX; lastY = e.clientY; lastT = performance.now(); lastSign = 0;
+  const h = pick(e);
+  if (h && (h.role === 'kL' || h.role === 'kR')) { drag = h.role; knobPrev = knobAngle(e, drag); el.style.cursor = 'grabbing'; }
+  else if (h && h.role === 'strip') drag = 'press';
+  else { drag = (e.button === 2 || e.shiftKey) ? 'pan' : 'rotate'; vyaw = vpitch = 0; el.style.cursor = 'grabbing'; }
+});
+el.addEventListener('pointermove', e => {
+  if (!ptrs.has(e.pointerId)) { hover(e); return; }
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (drag === 'pinch') { if (ptrs.size === 2) zoom = clamp(zoom0 * pinch0 / pinchDist(), .4, 2.6); return; }
+  const dx = e.clientX - lastX, dy = e.clientY - lastY, now = performance.now(), dtm = Math.max(1, now - lastT);
+  moved += Math.abs(dx) + Math.abs(dy);
+  if (drag === 'rotate') {
+    yaw += dx * .008; pitch = clamp(pitch + dy * .008, -1.4, 1.4);
+    vyaw = vyaw * .5 + dx * .008 / (dtm / 1000) * .5; vpitch = vpitch * .5 + dy * .008 / (dtm / 1000) * .5;
+    const big = Math.abs(dx) > Math.abs(dy) ? dx : dy, sp = Math.abs(big) / dtm;
+    if (sp > 1.1) { const s = Math.sign(big); if (lastSign && s !== lastSign) { erase(.3); wobble = 1; } lastSign = s; }
+  } else if (drag === 'pan') {
+    const k = 2 * baseDist * zoom * Math.tan(cam.fov * Math.PI / 360) / innerHeight; toyPos.x += dx * k; toyPos.y -= dy * k;
+  } else if (drag === 'kL' || drag === 'kR') {
+    const a = knobAngle(e, drag); let d = a - knobPrev; d = ((d + Math.PI) % TAU + TAU) % TAU - Math.PI; knobPrev = a;
+    if (drag === 'kL') nudge(d / K, 0); else nudge(0, -d / K);
+  }
+  lastX = e.clientX; lastY = e.clientY; lastT = now;
+});
+function endPtr(e) {
+  if (!ptrs.has(e.pointerId)) return;
+  ptrs.delete(e.pointerId);
+  if (drag === 'press' && moved < 10) { const h = pick(e); if (h && h.role === 'strip') act(h.id); }
+  if (drag === 'rotate' && performance.now() - lastT > 90) vyaw = vpitch = 0;
+  if (!ptrs.size) { drag = null; hover(e); }
+}
+el.addEventListener('pointerup', endPtr); el.addEventListener('pointercancel', endPtr);
+el.addEventListener('contextmenu', e => e.preventDefault());
+el.addEventListener('wheel', e => { e.preventDefault(); zoom = clamp(zoom * Math.exp(e.deltaY * .001), .4, 2.6); }, { passive: false });
+el.addEventListener('dblclick', e => { const h = pick(e); if (!h || h.role === 'toy') { yaw = -.3; pitch = .1; vyaw = vpitch = 0; toyPos.set(0, 0); zoom = 1; } });
+function hover(e) {
+  const h = pick(e), id = h && h.role === 'strip' ? h.id : null;
+  if (id !== hoverId) { hoverId = id; drawStrip(); }
+  el.style.cursor = id ? 'pointer' : h ? (h.role === 'toy' ? 'grab' : 'grab') : 'default';
+}
+el.addEventListener('pointerleave', () => { if (hoverId) { hoverId = null; drawStrip(); } });
+
+const keys = new Set();
+addEventListener('keydown', e => {
+  if (e.key.startsWith('Arrow')) { keys.add(e.key); e.preventDefault(); return; }
+  const k = e.key.toLowerCase();
+  if (k === ' ') { act('play'); e.preventDefault(); }
+  else if (k === 's') act('shake');
+  else if (k === '[' || k === ',') act('prev');
+  else if (k === ']' || k === '.') act('next');
+  else if (k === '+' || k === '=') { speedI = Math.min(SPEEDS.length - 1, speedI + 1); drawStrip(); }
+  else if (k === '-' || k === '_') { speedI = Math.max(0, speedI - 1); drawStrip(); }
+  else if (k === 'o') act('image');
+});
+addEventListener('keyup', e => keys.delete(e.key));
+addEventListener('blur', () => keys.clear());
+
+/* ---------------- image import ---------------- */
+const file = document.getElementById('file'), drop = document.getElementById('drop');
+function loadImage(f) {
+  if (!f || !f.type.startsWith('image/')) return;
+  const url = URL.createObjectURL(f), img = new Image();
+  img.onload = () => {
+    busy = true; playing = false; drawStrip();
+    setTimeout(() => {
+      try {
+        const st = stipple(img);
+        if (st.xs.length > 1) {
+          imagePath = solveTour(st, pos.x, pos.y); mode = 'image';
+          if (speedI < 5) speedI = 5;
+          busy = false; playImage();
+        } else busy = false;
+      } catch (err) { busy = false; }
+      URL.revokeObjectURL(url); drawStrip();
+    }, 60);
+  };
+  img.onerror = () => URL.revokeObjectURL(url);
+  img.src = url;
+}
+file.addEventListener('change', () => { loadImage(file.files[0]); file.value = ''; });
+addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('on'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) drop.classList.remove('on'); });
+addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('on'); loadImage(e.dataTransfer.files[0]); });
+
+/* ---------------- loop ---------------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (keys.size) {
+    const v = 26 * dt; let dx = 0, dy = 0;
+    if (keys.has('ArrowLeft')) dx -= v; if (keys.has('ArrowRight')) dx += v;
+    if (keys.has('ArrowUp')) dy -= v; if (keys.has('ArrowDown')) dy += v;
+    if (dx || dy) nudge(dx, dy);
+  }
+  if (shakeT > 0) {
+    shakeT -= dt; erase(.16);
+    if (shakeTarget) { const f = 1 - Math.exp(-6 * dt); pos.x += (shakeTarget[0] - pos.x) * f; pos.y += (shakeTarget[1] - pos.y) * f; }
+    if (shakeT <= 0) {
+      shakeT = 0; erase(1);
+      if (shakeTarget) { pos.x = shakeTarget[0]; pos.y = shakeTarget[1]; }
+      const c = shakeCb; shakeCb = null; shakeTarget = null; if (c) c();
+    }
+  } else if (playing && path) advance(BASE * SPEEDS[speedI] * dt);
+
+  knobL.rotation.z = -pos.x * K; knobR.rotation.z = pos.y * K;
+
+  if (!drag) { yaw += vyaw * dt; pitch = clamp(pitch + vpitch * dt, -1.4, 1.4); const f = Math.exp(-3.5 * dt); vyaw *= f; vpitch *= f; }
+  wobble *= Math.exp(-4 * dt);
+  const sh = RM ? 0 : (shakeT > 0 ? Math.sin(now * .045) * (shakeT / SHAKE_DUR) : 0) + Math.sin(now * .05) * wobble * .5;
+  const idle = RM ? 0 : Math.sin(now / 1900) * .02;
+  toy.rotation.set(pitch + idle * .5, yaw + idle + sh * .1, sh * .07);
+  toy.position.set(toyPos.x + sh * .55, toyPos.y + Math.abs(sh) * .15, 0);
+
+  cam.position.set(0, 1.3, baseDist * zoom); cam.lookAt(0, -.3, 0);
+  if (dirty) { tex.needsUpdate = true; dirty = false; }
+  renderer.render(scene, cam);
+  requestAnimationFrame(frame);
+}
+
+drawTitle(); drawStrip();
+if (document.fonts) Promise.all([document.fonts.load('600 64px Fredoka'), document.fonts.load('96px Pacifico')]).then(() => { drawTitle(); drawStrip(); }).catch(() => {});
+const first = getScene(0); pos.x = first[0][0]; pos.y = first[0][1]; startPath(first);
+document.getElementById('msg').style.opacity = 0;
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
