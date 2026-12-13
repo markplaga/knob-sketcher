@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>3D knob sketcher</title>
-<meta name="claude:search" content="A three-dimensional red drawing toy with two white knobs and a silver screen, in the style of a classic two-knob line-drawing toy. Drag to spin and move it, turn the knobs to draw, or pick one of twenty built-in scenes and watch the knobs turn as it draws itself at the chosen speed. Import a grayscale or black-and-white picture and it plans one continuous line to draw it. Shake it to erase. Open the same link with #remote on a phone to turn the two dials from there while the toy is cast to a TV.">
+<meta name="claude:search" content="A three-dimensional red drawing toy with two white knobs and a silver screen, in the style of a classic two-knob line-drawing toy. Drag to spin and move it, turn the knobs to draw, or pick one of twenty built-in scenes and watch the knobs turn as it draws itself at the chosen speed. Import a grayscale or black-and-white picture and it plans one continuous line to draw it. Shake it to erase. Pair a phone as a remote with the six-digit code shown in the corner, or open the link with #remote on claude.ai, to turn the two dials from the phone while the toy is cast to a TV.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600&family=Pacifico&display=swap" rel="stylesheet">
@@ -26,12 +26,15 @@ canvas{display:block;width:100vw;height:100vh;height:100dvh;touch-action:none;ou
 .dial{width:min(40vw,52vh,280px);aspect-ratio:1;border-radius:50%;background:repeating-conic-gradient(#f4f0e8 0 4deg,#d6cfc2 4deg 9deg);box-shadow:0 12px 26px rgba(0,0,0,.4);position:relative;touch-action:none;cursor:grab}
 .dial::after{content:'';position:absolute;inset:9%;border-radius:50%;background:radial-gradient(circle at 40% 35%,#fdfbf6,#e4ddd0)}
 .dial i{position:absolute;left:47%;top:15%;width:6%;aspect-ratio:1;border-radius:50%;background:#b3a998;z-index:1}
-#rctl{display:grid;gap:16px;justify-items:center;width:min(100%,460px)}
+#rctl{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;justify-items:center;width:min(100%,460px)}
 #rname{font-size:26px;text-align:center;line-height:1.2}
 .rrow{display:flex;gap:12px;align-items:center;justify-content:center;width:100%}
 #remote button{font:600 17px Fredoka,system-ui,sans-serif;min-height:52px;padding:0 18px;border-radius:26px;border:0;background:#f6dc92;color:#5a0a10;flex:1;cursor:pointer}
 #remote button:focus-visible{outline:3px solid #fff;outline-offset:2px}
 #rspeed{min-width:64px;text-align:center;font-size:20px}
+#pair{position:fixed;left:16px;bottom:16px;max-width:calc(100vw - 32px);font-size:15px;line-height:1.3;padding:9px 16px;border-radius:22px;background:rgba(20,10,8,.55);color:#fff;opacity:0;pointer-events:none;transition:opacity .4s}
+#pair.on{opacity:.9}
+#pair b{letter-spacing:.08em}
 #remote #rmode{position:absolute;bottom:max(16px,env(safe-area-inset-bottom));flex:none;min-height:44px;background:transparent;color:#f6dc92;border:2px solid rgba(246,220,146,.6)}
 </style>
 </head>
@@ -52,8 +55,10 @@ canvas{display:block;width:100vw;height:100vh;height:100dvh;touch-action:none;ou
   <button id="rmode">Scenes</button>
 </div>
 <div id="drop"></div>
+<div id="pair" aria-live="polite"></div>
 <input id="file" type="file" accept="image/*">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="link.js"></script>
 <script>
 {
 const TAU = Math.PI * 2, UW = 155, UH = 100;
@@ -534,6 +539,7 @@ const SPEEDS = [.25, .5, 1, 2, 4, 8, 16, 40], BASE = 30, K = .22, SHAKE_DUR = .9
 const pos = { x: 77.5, y: 50 };
 let path = null, seg = 0, segT = 0, playing = false, speedI = 3, sceneI = 0, mode = 'scene', imagePath = null, busy = false, dirty = true;
 let room = null, roomTried = false, isRemote = false;
+let link = null, remotes = 0, hostCode = '', stateTimer = 0;
 let shakeT = 0, shakeCb = null, shakeTarget = null, hoverId = null, wobble = 0;
 
 function strokePts(from, pts) {
@@ -775,7 +781,9 @@ document.getElementById('msg').style.opacity = 0;
 /* ---------------- phone remote (same link + #remote) ---------------- */
 const remoteEl = document.getElementById('remote'), rstat = document.getElementById('rstat');
 const rdraw = document.getElementById('rdraw'), rctl = document.getElementById('rctl'), rmode = document.getElementById('rmode');
-function route() { isRemote = location.hash === '#remote'; remoteEl.hidden = !isRemote; el.style.display = isRemote ? 'none' : ''; showStat(); publishScreen(); }
+function route() {
+  if (location.hash === '#remote' && !onClaude()) { location.replace('remote.html' + location.search); return; }
+  isRemote = location.hash === '#remote'; remoteEl.hidden = !isRemote; el.style.display = isRemote ? 'none' : ''; showStat(); publishScreen(); showPair(); }
 addEventListener('hashchange', route);
 const rmTot = { L: 0, R: 0 }, rmEpoch = Math.random().toString(36).slice(2, 10), seen = new Map();
 const sendKnobs = () => { if (room && isRemote) room.presence({ role: 'remote', L: rmTot.L, R: rmTot.R, e: rmEpoch }).catch(() => {}); };
@@ -803,7 +811,43 @@ function showStat() {
   document.getElementById('rspeed').textContent = `${Number(pr.speed) || 1}×`;
   document.getElementById('rplay').textContent = pr.playing ? 'Pause' : 'Play';
 }
+function applyKnobs(key, L, R, e) {
+  if (typeof L !== 'number' || typeof R !== 'number' || !isFinite(L) || !isFinite(R)) return;
+  const o = seen.get(key);
+  if (o && o.e === e) { const dL = clamp(L - o.L, -6, 6), dR = clamp(R - o.R, -6, 6); if (dL || dR) nudge(dL / K, -dR / K); }
+  seen.set(key, { L, R, e });
+}
+function runCmd(c) {
+  if (c === 'prev' || c === 'next' || c === 'play' || c === 'shake') act(c);
+  else if (c === 'slower') { speedI = Math.max(0, speedI - 1); drawStrip(); }
+  else if (c === 'faster') { speedI = Math.min(SPEEDS.length - 1, speedI + 1); drawStrip(); }
+}
+/* On the web (GitHub Pages): pair a phone through the relay with a six-digit code, like Rubens Tube. */
+const onClaude = () => !!(window.claude && typeof claude.use === 'function') || /claude/.test(location.hostname);
+const pairEl = document.getElementById('pair');
+const screenState = () => ({ scene: sceneI + 1, name: mode === 'image' ? 'Your image' : SCENES[sceneI].n, playing: !!playing, speed: SPEEDS[speedI] });
+function sendState() { if (!link) return; clearTimeout(stateTimer); stateTimer = setTimeout(() => { if (link) link.send(Object.assign({ t: 'state' }, screenState())); }, 60); }
+function showPair() {
+  if (!link || isRemote) { pairEl.classList.remove('on'); return; }
+  const u = new URL('remote.html', location.href);
+  pairEl.textContent = '';
+  pairEl.append(`Phone remote: ${u.host}${u.pathname} · code `);
+  const b = document.createElement('b'); b.textContent = hostCode.slice(0, 3) + ' ' + hostCode.slice(3); pairEl.append(b);
+  pairEl.classList.toggle('on', remotes === 0);
+}
+function newCode() { const c = String(100000 + Math.floor(Math.random() * 900000)); try { localStorage.setItem('knob-code', c); } catch (e) {} return c; }
+function startLink() {
+  if (link) link.close();
+  link = window.KSLink(hostCode, 'host', m => {
+    if (m.t === 'peers') { remotes = m.remotes || 0; showPair(); sendState(); }
+    else if (m.t === 'hello') sendState();
+    else if (m.t === 'knobs') applyKnobs('relay:' + m.src, m.L, m.R, m.e);
+    else if (m.t === 'cmd') runCmd(m.c);
+  }, st => { if (/^error:/.test(st)) { hostCode = newCode(); startLink(); } showPair(); });
+  showPair();
+}
 function publishScreen() {
+  sendState();
   if (!room || isRemote) return;
   room.presence({ role: 'screen', scene: sceneI + 1, name: mode === 'image' ? 'Your image' : SCENES[sceneI].n, playing: !!playing, speed: SPEEDS[speedI] }).catch(() => {});
 }
@@ -817,9 +861,7 @@ function publishScreen() {
         if (p.sameTab) continue;
         const pr = p.presence || {};
         if (pr.role !== 'remote' || typeof pr.L !== 'number' || typeof pr.R !== 'number') continue;
-        const o = seen.get(p.peer);
-        if (o && o.e === pr.e) { const dL = clamp(pr.L - o.L, -6, 6), dR = clamp(pr.R - o.R, -6, 6); if (dL || dR) nudge(dL / K, -dR / K); }
-        seen.set(p.peer, { L: pr.L, R: pr.R, e: pr.e });
+        applyKnobs(p.peer, pr.L, pr.R, pr.e);
       }
       for (const p of ch.left) seen.delete(p.peer);
     }
@@ -827,14 +869,17 @@ function publishScreen() {
   }, () => {});
   room.on('cmd', m => {
     if (isRemote || m.sameTab) return;
-    const c = m.data && m.data.c;
-    if (c === 'prev' || c === 'next' || c === 'play' || c === 'shake') act(c);
-    else if (c === 'slower') { speedI = Math.max(0, speedI - 1); drawStrip(); }
-    else if (c === 'faster') { speedI = Math.min(SPEEDS.length - 1, speedI + 1); drawStrip(); }
+    runCmd(m.data && m.data.c);
   }, () => {});
   sendKnobs(); publishScreen(); showStat();
 })();
 route();
+if (!onClaude() && window.KSLink) {
+  try { hostCode = localStorage.getItem('knob-code') || ''; } catch (e) {}
+  if (!/^\d{6}$/.test(hostCode)) hostCode = newCode();
+  startLink();
+  addEventListener('pagehide', () => { if (link) link.close(); });
+}
 requestAnimationFrame(frame);
 }
 </script>

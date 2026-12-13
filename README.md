@@ -11,6 +11,16 @@ Open `index.html` in a browser.
 
 ## Phone remote
 
-On claude.ai the page can be driven from a phone: open the artifact on the TV (or cast it), then open the same link with `#remote` on a phone signed in to the same account. Draw mode shows just the two dials; a Scenes button switches to previous/next, play/pause, speed and shake. The remote uses claude.ai's live room connection, so it does not work when `index.html` is opened on its own.
+Works on the web (GitHub Pages) the same way as Rubens Tube's remote:
+
+1. Open the sketcher on the TV, or cast it. A small pill in the corner shows the remote address and a six-digit code.
+2. On a phone, open `remote.html` from the same site and enter the code (or open `remote.html?code=123456`).
+3. Draw mode shows just the two dials. The Scenes button switches to previous/next, play/pause, speed and shake.
+
+The code pill hides as soon as a phone connects. `link.js` is a small port of Rubens Tube's `src/shared/link.js`:
+it uses the same relays (`marktheartist-rubens-tube-relay`, falling back to `marktheartist-boxsmith-relay`),
+plus a BroadcastChannel for a remote in the same browser. `?relay=wss://host/ws` on either page overrides the relay.
+
+When the page is opened as a claude.ai artifact, it uses claude.ai's live room instead: open the link with `#remote` on the phone.
 
 Keyboard: Space play/pause, `[` `]` scene, `+` `-` speed, `S` shake, `O` import image.

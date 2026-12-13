@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#a90b16">
+<title>Knob sketcher remote</title>
+<meta name="claude:search" content="Phone remote for the 3D knob sketcher. Enter the six-digit code shown on the TV, then turn two big white dials to draw on the sketcher's screen, or switch to scene controls for previous, next, play, speed and shake.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600&family=Pacifico&display=swap" rel="stylesheet">
+<style>
+html,body{margin:0;height:100%;overflow:hidden}
+body{background:radial-gradient(ellipse at 50% 30%,#c4141f,#7d0811);color:#f6dc92;font:16px/1.5 Fredoka,system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+main{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:max(56px,env(safe-area-inset-top)) 16px max(72px,env(safe-area-inset-bottom));box-sizing:border-box}
+[hidden]{display:none!important}
+#stat{position:absolute;top:max(14px,env(safe-area-inset-top));left:16px;right:16px;text-align:center;font-size:15px;opacity:.9}
+h1{font:400 40px/1.05 Pacifico,Fredoka,cursive;margin:0;color:#f6dc92}
+#pairing{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;justify-items:center;text-align:center;width:min(100%,380px)}
+#pairing p{margin:0;font-size:17px}
+#pairing form{display:flex;gap:10px;width:100%}
+#code{flex:1;min-width:0;font:600 26px Fredoka,system-ui,sans-serif;letter-spacing:.18em;text-align:center;padding:10px 12px;border-radius:16px;border:0;background:#fff8e6;color:#5a0a10}
+#draw{display:flex;gap:9vw;justify-content:center;align-items:center}
+#draw figure{margin:0;display:grid;justify-items:center;gap:12px;font-size:15px}
+.dial{width:min(40vw,52vh,280px);aspect-ratio:1;border-radius:50%;background:repeating-conic-gradient(#f4f0e8 0 4deg,#d6cfc2 4deg 9deg);box-shadow:0 12px 26px rgba(0,0,0,.4);position:relative;touch-action:none;cursor:grab}
+.dial::after{content:'';position:absolute;inset:9%;border-radius:50%;background:radial-gradient(circle at 40% 35%,#fdfbf6,#e4ddd0)}
+.dial i{position:absolute;left:47%;top:15%;width:6%;aspect-ratio:1;border-radius:50%;background:#b3a998;z-index:1}
+#ctl{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;justify-items:center;width:min(100%,460px)}
+#name{font-size:26px;text-align:center;line-height:1.2}
+.row{display:flex;gap:12px;align-items:center;justify-content:center;width:100%}
+button{font:600 17px Fredoka,system-ui,sans-serif;min-height:52px;padding:0 18px;border-radius:26px;border:0;background:#f6dc92;color:#5a0a10;flex:1;cursor:pointer}
+button:focus-visible,#code:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#speed{min-width:64px;text-align:center;font-size:20px}
+.ghost{background:transparent;color:#f6dc92;border:2px solid rgba(246,220,146,.6);flex:none;min-height:44px}
+#mode{position:absolute;bottom:max(16px,env(safe-area-inset-bottom))}
+</style>
+</head>
+<body>
+<main>
+  <div id="stat"></div>
+  <div id="pairing">
+    <h1>Doodle Screen</h1>
+    <p id="pmsg">Enter the six-digit code shown in the corner of the TV.</p>
+    <form id="pform"><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000 000" aria-label="Pairing code"><button type="submit">Connect</button></form>
+  </div>
+  <div id="draw" hidden>
+    <figure><div class="dial" id="dL"><i></i></div><figcaption>Left · right</figcaption></figure>
+    <figure><div class="dial" id="dR"><i></i></div><figcaption>Up · down</figcaption></figure>
+  </div>
+  <div id="ctl" hidden>
+    <div id="name">—</div>
+    <div class="row"><button data-c="prev">Previous</button><button data-c="play" id="play">Play</button><button data-c="next">Next</button></div>
+    <div class="row"><button data-c="slower">Slower</button><span id="speed"></span><button data-c="faster">Faster</button></div>
+    <div class="row"><button data-c="shake">Shake to erase</button></div>
+    <div class="row"><button class="ghost" id="other">Pair with a different TV</button></div>
+  </div>
+  <button class="ghost" id="mode" hidden>Scenes</button>
+</main>
+<script src="link.js"></script>
+<script>
+{
+const TAU = Math.PI * 2, KEY = 'knob-remote-code';
+const $ = id => document.getElementById(id);
+const stat = $('stat'), pairing = $('pairing'), draw = $('draw'), ctl = $('ctl'), mode = $('mode');
+const fmt = c => c.slice(0, 3) + ' ' + c.slice(3);
+let link = null, code = '', S = null, relay = 'connecting', hostGone = false, showCtl = false;
+const tot = { L: 0, R: 0 }, epoch = Math.random().toString(36).slice(2, 10);
+
+function render() {
+  const paired = !!link;
+  pairing.hidden = paired; mode.hidden = !paired;
+  draw.hidden = !paired || showCtl; ctl.hidden = !paired || !showCtl;
+  mode.textContent = showCtl ? 'Draw' : 'Scenes';
+  if (!paired) { stat.textContent = ''; return; }
+  const nm = S ? `${S.name !== 'Your image' && Number.isFinite(S.scene) ? String(S.scene).padStart(2, '0') + ' · ' : ''}${String(S.name || '')}` : '';
+  stat.textContent = hostGone ? `TV ${fmt(code)} went away. Waiting for it to come back…`
+    : relay !== 'relay' && !S ? 'Reaching the TV. The free relay can take a few seconds to wake up.'
+    : S ? `TV ${fmt(code)} · ${nm}` : `Connected to TV ${fmt(code)}`;
+  $('name').textContent = nm || '—';
+  $('speed').textContent = S ? `${Number(S.speed) || 1}×` : '';
+  $('play').textContent = S && S.playing ? 'Pause' : 'Play';
+}
+function showPairing(msg) {
+  if (link) { link.close(); link = null; }
+  S = null; $('pmsg').textContent = msg || 'Enter the six-digit code shown in the corner of the TV.';
+  $('code').value = code ? fmt(code) : ''; render();
+}
+function connect(c) {
+  if (link) link.close();
+  code = c; S = null; hostGone = false; relay = 'connecting';
+  link = window.KSLink(code, 'remote', m => {
+    if (m.t === 'state') { S = m; hostGone = false; }
+    else if (m.t === 'hostgone') hostGone = true;
+    else if (m.t === 'hostback') { hostGone = false; link.send({ t: 'hello' }); }
+    render();
+  }, st => {
+    relay = st;
+    if (st === 'relay') { try { localStorage.setItem(KEY, code); } catch (e) {} link.send({ t: 'hello' }); sendKnobs(true); }
+    if (st === 'nohost' && !S) { showPairing(`No TV is showing ${fmt(code)} right now. Is the sketcher open there?`); return; }
+    render();
+  });
+  render();
+}
+let lastSend = 0, pend = 0;
+function sendKnobs(now) {
+  if (!link) return;
+  const go = () => { lastSend = performance.now(); pend = 0; link.send({ t: 'knobs', L: tot.L, R: tot.R, e: epoch }); };
+  if (now || performance.now() - lastSend > 33) go();
+  else if (!pend) pend = setTimeout(go, 34);
+}
+for (const [id, k] of [['dL', 'L'], ['dR', 'R']]) {
+  const d = $(id); let prev = null;
+  const ang = e => { const r = d.getBoundingClientRect(); return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)); };
+  d.addEventListener('pointerdown', e => { d.setPointerCapture(e.pointerId); prev = ang(e); });
+  d.addEventListener('pointermove', e => {
+    if (prev === null) return;
+    const a = ang(e); let dd = a - prev; dd = ((dd + Math.PI) % TAU + TAU) % TAU - Math.PI; prev = a;
+    tot[k] += dd; d.style.transform = `rotate(${tot[k]}rad)`; sendKnobs();
+  });
+  const up = () => { prev = null; }; d.addEventListener('pointerup', up); d.addEventListener('pointercancel', up);
+}
+ctl.addEventListener('click', e => { const b = e.target.closest('button[data-c]'); if (b && link) link.send({ t: 'cmd', c: b.dataset.c }); });
+mode.addEventListener('click', () => { showCtl = !showCtl; render(); });
+$('other').addEventListener('click', () => { try { localStorage.removeItem(KEY); } catch (e) {} code = ''; showCtl = false; showPairing(); });
+$('pform').addEventListener('submit', e => { e.preventDefault(); const v = $('code').value.replace(/\D/g, ''); if (v.length === 6) connect(v); else $('pmsg').textContent = 'The code has six digits.'; });
+
+const q = new URLSearchParams(location.search).get('code');
+try { code = localStorage.getItem(KEY) || ''; } catch (e) {}
+if (/^\d{6}$/.test(q || '')) code = q;
+if (/^\d{6}$/.test(code) && window.KSLink) connect(code); else showPairing();
+}
+</script>
+</body>
+</html>
