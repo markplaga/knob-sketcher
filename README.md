@@ -24,3 +24,12 @@ plus a BroadcastChannel for a remote in the same browser. `?relay=wss://host/ws`
 When the page is opened as a claude.ai artifact, it uses claude.ai's live room instead: open the link with `#remote` on the phone.
 
 Keyboard: Space play/pause, `[` `]` scene, `+` `-` speed, `S` shake, `O` import image.
+
+## Install it on a phone
+
+The site is an installable web app (manifest, icons and a service worker), so it opens full screen like an app and works offline after the first visit.
+
+- **iPhone / iPad (Safari):** Share button, then **Add to Home Screen**.
+- **Android (Chrome):** menu (⋮), then **Install app** (or **Add to Home screen**).
+
+The phone remote (`remote.html`) installs as its own app, **Sketch Remote**.

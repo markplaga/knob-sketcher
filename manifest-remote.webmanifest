@@ -1,0 +1,32 @@
+{
+  "id": "./remote",
+  "name": "Knob Sketcher Remote",
+  "short_name": "Sketch Remote",
+  "description": "A 3D two-knob drawing toy: turn the knobs to draw, play scenes, shake to erase.",
+  "start_url": "remote.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4efe7",
+  "theme_color": "#a90b16",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

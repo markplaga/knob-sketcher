@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>3D knob sketcher</title>
+<link rel="manifest" id="pwa-manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" id="pwa-title" content="Knob Sketcher">
+<meta name="theme-color" content="#a90b16">
 <meta name="claude:search" content="A three-dimensional red drawing toy with two white knobs and a silver screen, in the style of a classic two-knob line-drawing toy. Drag to spin and move it, turn the knobs to draw, or pick one of twenty built-in scenes and watch the knobs turn as it draws itself at the chosen speed. Import a grayscale or black-and-white picture and it plans one continuous line to draw it. Shake it to erase. Pair a phone as a remote with the six-digit code shown in the corner, or open the link with #remote on claude.ai, to turn the two dials from the phone while the toy is cast to a TV.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -883,5 +891,6 @@ if (!onClaude() && window.KSLink) {
 requestAnimationFrame(frame);
 }
 </script>
+<script>if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !/claude/.test(location.hostname)) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));</script>
 </body>
 </html>
